@@ -1,0 +1,86 @@
+name: bump
+
+# Every 6 h, or on demand: if cryptosis has a newer release, verify it (see
+# .github/scripts/bump.sh), point the formula at it, build, test and audit, then
+# open a PR. No cross-repo secret: cryptosis's release pipeline can't write here,
+# and this job only reads public release assets.
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: macos-15
+    permissions:
+      contents: write # push the bump branch
+      pull-requests: write # open the PR
+    steps:
+      # Checks out this repo as the turiya-fps/tap tap, so brew builds the edited formula.
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - id: bump
+        run: .github/scripts/bump.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # A bump branch that already exists means its PR is still open.
+      - id: branch
+        if: steps.bump.outputs.bump == 'true'
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          branch="bump-$TAG"
+          echo "name=$branch" >>"$GITHUB_OUTPUT"
+          if [[ -n "$(git ls-remote --heads origin "refs/heads/$branch")" ]]; then
+            echo "::notice::$branch already exists; its PR is pending"
+            echo "exists=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      # PRs opened with GITHUB_TOKEN don't trigger test.yml, so the bump is tested here.
+      - if: steps.branch.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          brew style turiya-fps/tap
+          brew install turiya-fps/tap/cryptosis
+          brew test turiya-fps/tap/cryptosis
+          brew audit --strict --online turiya-fps/tap/cryptosis
+          test "$(cryptosis --version)" = "cryptosis $VERSION"
+
+      - if: steps.branch.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+          TAG: ${{ steps.bump.outputs.tag }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git switch -c "$BRANCH"
+          git add Formula/cryptosis.rb
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "feat: update cryptosis to $VERSION"
+          # Credentials only for this push, not for the build steps above.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "$BRANCH"
+          gh pr create --base main --head "$BRANCH" --title "cryptosis $VERSION" --body "$(cat <<EOF
+          Updates the formula to [cryptosis $TAG](https://github.com/turiya-fps/cryptosis/releases/tag/$TAG).
+
+          Checked by the bump job before this PR was opened:
+          - the release is immutable
+          - \`checksums.txt\` is signed by cryptosis's \`release.yml\` for \`$TAG\` (cosign)
+          - the source archive matches its line in \`checksums.txt\`
+          - \`brew style\`, \`brew install\`, \`brew test\` and \`brew audit --strict --online\` pass on macOS
+
+          Linux is tested by \`test.yml\` once this is merged.
+          EOF
+          )"

@@ -12,6 +12,14 @@ class Cryptosis < Formula
     system "go", "build", *std_go_args(ldflags: "-s -w -X main.version=#{version}"), "./cmd/cryptosis"
   end
 
+  def caveats
+    pinentry = OS.mac? ? " pinentry-mac" : ""
+    <<~EOS
+      cryptosis runs your existing gpg (GnuPG >= 2.2.17) and pinentry; it does not install them.
+      If you have none: brew install gnupg#{pinentry}
+    EOS
+  end
+
   test do
     assert_equal "cryptosis #{version}", shell_output("#{bin}/cryptosis --version").strip
   end
