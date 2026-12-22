@@ -1,0 +1,26 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      # Checks out this repo as the turiya-fps/tap tap.
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+      - run: brew style turiya-fps/tap
+      - run: brew install turiya-fps/tap/cryptosis
+      - run: brew test turiya-fps/tap/cryptosis
+      - run: brew audit --strict --online turiya-fps/tap/cryptosis
